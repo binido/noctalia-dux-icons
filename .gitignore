@@ -1,0 +1,5 @@
+noctalia.d.luau
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

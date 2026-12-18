@@ -1,0 +1,16 @@
+{
+  "languageMode": "nonstrict",
+  "lint": {
+    "*": true
+  },
+  "globals": [
+    "noctalia",
+    "ui",
+    "barWidget",
+    "shortcut",
+    "launcher",
+    "desktopWidget",
+    "panel",
+    "layer"
+  ]
+}
