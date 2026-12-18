@@ -103,6 +103,12 @@
     "color": "Draws tile-free folders and category-colored file types harmonized to your theme hue."
   },
   "colors": {
+    "tile_mode_label": "App tile coloring",
+    "tile_mode_inactive_note": "Per-app tile coloring only applies to Color and Tinted app styles (currently {style}).",
+    "logo_source_label": "Logo color sampling",
+    "tile_style_label": "Tile saturation",
+    "tile_tone_label": "Override tile lightness",
+    "tile_tone_desc": "Fixes generated per-app tile tone (0-100) instead of using dark/light defaults.",
     "source_label": "Color source",
     "source_desc": "Pull live Material colors from Noctalia or specify fixed hex overrides.",
     "tile_role_label": "Tile palette role",
@@ -116,9 +122,39 @@
     "back_label": "Override back plate color (--back)",
     "back_desc": "By default dux-icons derives the back plate 12 tones darker than the tile color.",
     "back_color_label": "Back plate hex",
-    "tiles_file_label": "Per-app tiles JSON (--tiles)",
-    "tiles_file_desc": "Optional path to a JSON file defining per-app tile colors, rings, reach or custom cutouts.",
+    "tiles_file_label": "Custom per-app tiles JSON (--tiles)",
+    "tiles_file_desc": "Optional manual JSON path; overrides the built-in Edge Match / App Tonal / Ring generator when set.",
     "tiles_file_placeholder": "~/.config/dux-icons/tiles.json (optional)"
+  },
+  "tile_color": {
+    "theme": "Theme",
+    "edge": "Edge Match",
+    "app": "App Tonal",
+    "ring": "Ring"
+  },
+  "tile_color_desc": {
+    "theme": "Every app icon uses the shared theme tile color.",
+    "edge": "Matches each app's own backing plate seamlessly edge-to-edge (with plate bleed), or uses the logo's color when it has no plate.",
+    "app": "Gives each app a harmonized tile derived from its own logo color.",
+    "ring": "Places every app on a near-neutral tile framed by a colored ring in the app's brand hue."
+  },
+  "logo_source": {
+    "score": "Vibrant",
+    "common": "Common"
+  },
+  "logo_source_desc": {
+    "score": "Prefers the most colorful prominent brand hue in the icon.",
+    "common": "Uses the color covering the largest area of the icon."
+  },
+  "tile_style": {
+    "tonal": "Tonal",
+    "content": "Content",
+    "neutral": "Neutral"
+  },
+  "tile_style_desc": {
+    "tonal": "Softly caps saturation so app tiles stay cohesive on the dock.",
+    "content": "Preserves each logo's full natural saturation on its tile.",
+    "neutral": "Keeps app tiles near-neutral with only a subtle brand tint."
   },
   "color_source": {
     "noctalia": "Noctalia palette",

@@ -618,7 +618,94 @@ local function buildColorsTab()
     }))
   end
 
+  local tileModeChildren = {
+    sectionHeading("colors.tile_mode_label", "tile_color_desc." .. cfg.tileColor),
+    optionButtons("tile_color", shared.TILE_COLORS, cfg.tileColor, "tile_color", function(val)
+      cfg.tileColor = val
+      persistDraft()
+      render()
+    end),
+  }
+
+  if cfg.tileColor ~= "theme" then
+    if cfg.appStyle ~= "color" and cfg.appStyle ~= "tinted" then
+      table.insert(tileModeChildren, ui.label({
+        text = tr("colors.tile_mode_inactive_note", { style = tr("app_style." .. cfg.appStyle) }),
+        fontSize = 11,
+        color = "error",
+        maxLines = 2,
+      }))
+    end
+
+    table.insert(tileModeChildren, ui.separator({}))
+    table.insert(tileModeChildren, ui.row({ gap = 12, align = "center", justify = "space_between" }, {
+      ui.column({ flexGrow = 1, gap = 2, align = "stretch" }, {
+        ui.label({ text = tr("colors.logo_source_label"), fontSize = 13, fontWeight = "medium", color = "on_surface" }),
+        ui.label({ text = tr("logo_source_desc." .. cfg.logoSource), fontSize = 11, color = "on_surface_variant", maxLines = 2 }),
+      }),
+      optionButtons("logo_source", shared.LOGO_SOURCES, cfg.logoSource, "logo_source", function(val)
+        cfg.logoSource = val
+        persistDraft()
+        render()
+      end),
+    }))
+
+    if cfg.tileColor == "app" then
+      table.insert(tileModeChildren, ui.separator({}))
+      table.insert(tileModeChildren, ui.row({ gap = 12, align = "center", justify = "space_between" }, {
+        ui.column({ flexGrow = 1, gap = 2, align = "stretch" }, {
+          ui.label({ text = tr("colors.tile_style_label"), fontSize = 13, fontWeight = "medium", color = "on_surface" }),
+          ui.label({ text = tr("tile_style_desc." .. cfg.tileStyle), fontSize = 11, color = "on_surface_variant", maxLines = 2 }),
+        }),
+        optionButtons("tile_style", shared.TILE_STYLES, cfg.tileStyle, "tile_style", function(val)
+          cfg.tileStyle = val
+          persistDraft()
+          render()
+        end),
+      }))
+    end
+
+    if cfg.tileColor == "app" or cfg.tileColor == "ring" then
+      table.insert(tileModeChildren, ui.separator({}))
+      table.insert(tileModeChildren, toggleRow("use_tile_tone", "colors.tile_tone_label", "colors.tile_tone_desc", cfg.useTileTone, function(v)
+        cfg.useTileTone = v
+        persistDraft()
+        render()
+      end))
+      if cfg.useTileTone then
+        table.insert(tileModeChildren, ui.row({ gap = 10, align = "center" }, {
+          ui.slider({
+            key = "slider_tile_tone",
+            flexGrow = 1,
+            min = 0,
+            max = 100,
+            step = 2,
+            value = cfg.tileTone,
+            enabled = not building,
+            onChange = function(val)
+              cfg.tileTone = shared.clampInt(val, 0, 100, 30)
+              render()
+            end,
+            onDragEnd = function()
+              persistDraft()
+              render()
+            end,
+          }),
+          ui.label({
+            text = "T " .. tostring(cfg.tileTone),
+            fontSize = 12,
+            fontWeight = "semibold",
+            color = "primary",
+            width = 42,
+            textAlign = "end",
+          }),
+        }))
+      end
+    end
+  end
+
   return ui.column({ key = "tab_colors", gap = 10, align = "stretch" }, {
+    card(tileModeChildren),
     card(sourceCardChildren),
     card(backChildren),
     card({

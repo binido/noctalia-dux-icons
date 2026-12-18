@@ -13,6 +13,7 @@ Configure, preview, and regenerate the dynamic [Dux Icons](https://github.com/du
 
 - `dux-icons` installed and available on `PATH` (for example from AUR on Arch Linux or built from `github.com/duxlabs-dev/dux-icons`).
 - `gsettings` on `PATH` (provided by `glib2`) for detecting the active icon theme and applying it when you click **Activate theme**.
+- `python3` (with Pillow / `python-pillow`) and `rsvg-convert` (from `librsvg`) on `PATH` for per-app tile modes (**Edge Match**, **App Tonal**, and **Ring**). Plain **Theme** mode runs `dux-icons` directly without invoking Python.
 
 ## Usage
 
@@ -26,7 +27,7 @@ Inside the panel:
 
 1. **Current theme preview** shows real generated SVG icons (folders, file types, and installed apps) from the target icon directory along with the resolved tile and glyph colors. If the active desktop icon theme does not match the target directory name, an inline banner offers an explicit **Activate theme** button.
 2. **Style** configures `--shape` (squircle, circle, rounded, square, hexagon, cookie, clover), `--app-style` (color, tinted, themed, monochrome, glass), `--files-style` (standard, color), and surface finishes (`--gradient`, `--highlight`, `--shadow`, `--finish-strength`).
-3. **Colors** lets you follow live Noctalia Material palette roles (`primary`, `on_primary`, etc.) or pick fixed hex overrides via Noctalia's color picker (`--tile`, `--glyph`, optional `--back`), plus an optional `--tiles` JSON path for per-app tile rules.
+3. **Colors** lets you pick the **App tile coloring** mode (**Theme**, **Edge Match**, **App Tonal**, or **Ring** — plus logo sampling, saturation, and lightness controls), follow live Noctalia Material palette roles (`primary`, `on_primary`, etc.) or pick fixed hex overrides via Noctalia's color picker (`--tile`, `--glyph`, optional `--back`), and optionally point `--tiles` at a custom JSON file.
 4. **Advanced** exposes every remaining `dux-icons` CLI flag: `--auto-cutout`, `--initials`, `--optical-size`, `--plate-bleed`, `--small-sizes`, `--symbolic`, `--folder-colors`, `--own-tile`, `--own-tone`, `--min-raster`, `--inherits`, `--name`, and `--out`.
 5. **Command** toggles an inline view of the exact `dux-icons` CLI invocation that will run, with a **Copy** button for full transparency and reproducibility.
 6. **Save & Regenerate** saves your configuration and runs an atomic rebuild. **Auto-sync** in the header controls whether the background service automatically rebuilds when Noctalia's active palette changes.
@@ -60,10 +61,11 @@ Sets the target `dux-icons` theme directory name as the active desktop icon them
 
 - **Network:** None. This plugin makes zero network requests and runs entirely offline.
 - **Files written:**
-  - `<NOCTALIA_STATE_HOME>/plugins/data/binido/dux-icons/config.json` (your panel configuration).
+  - `<NOCTALIA_STATE_HOME>/plugins/data/binido/dux-icons/config.json` (your panel configuration), plus `tile-seeds.json` (mtime/size cache of sampled app logos) and `generated-tiles.json` when using **Edge Match**, **App Tonal**, or **Ring**.
   - The target icon theme directory (default `$XDG_DATA_HOME/icons/dux-icons`). Builds run in a sibling staging directory (`.dux-icons-stage-<timestamp>`) and swap atomically so an interrupted build never leaves a broken icon theme. `scalable/apps` is rotated to `scalable/apps-<timestamp>` (with a relative `scalable/apps` symlink and updated `index.theme`) so Noctalia's dock immediately drops cached icon surfaces.
   - Only when you explicitly click **Activate theme** or call the `activate-theme` IPC event: `gsettings` key `org.gnome.desktop.interface icon-theme`, `$XDG_CONFIG_HOME/gtk-3.0/settings.ini`, and `$XDG_CONFIG_HOME/gtk-4.0/settings.ini` (`gtk-icon-theme-name` under `[Settings]`, preserving all other keys).
 - **Processes spawned:**
   - `dux-icons` invoked directly via an argv array (no shell interpolation).
+  - `python3 -B bin/tiles.py` (which invokes `dux-icons --dump-sources` and `rsvg-convert` for SVG icons) only when **Edge Match**, **App Tonal**, or **Ring** is selected without a manual `--tiles` file.
   - Standard coreutils `mv`, `ln`, and `rm` (direct argv arrays with `--`) for atomic staging swap, `scalable/apps` cache-busting symlink, and cleanup of staging/previous build directories.
   - `gsettings` (`get` on panel open and `set` only on explicit activation).

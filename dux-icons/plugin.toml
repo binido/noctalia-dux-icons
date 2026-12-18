@@ -1,6 +1,6 @@
 id = "binido/dux-icons"
 name = "Dux Icons"
-version = "1.0.0"
+version = "1.1.0"
 # Color roles surface_container and outline_variant require API 43.
 plugin_api = 43
 author = "binido"
@@ -8,7 +8,7 @@ license = "MIT"
 icon = "palette"
 description = "Configure, preview and regenerate the Dux Icons theme from Noctalia with automatic palette sync."
 tags = ["theming", "panel", "shortcut", "service", "utility"]
-dependencies = ["dux-icons", "gsettings"]
+dependencies = ["dux-icons", "gsettings", "python3", "rsvg-convert"]
 
 [[setting]]
 key = "poll_interval_ms"

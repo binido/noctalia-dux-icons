@@ -14,6 +14,9 @@ M.APP_STYLES = { "color", "tinted", "themed", "monochrome", "glass" }
 M.FILES_STYLES = { "standard", "color" }
 M.OWN_TILES = { "theme", "deep", "auto" }
 M.COLOR_SOURCES = { "noctalia", "custom" }
+M.TILE_COLORS = { "theme", "edge", "app", "ring" }
+M.TILE_STYLES = { "tonal", "content", "neutral" }
+M.LOGO_SOURCES = { "score", "common" }
 
 M.TILE_ROLES = {
   "primary",
@@ -131,6 +134,11 @@ function M.defaultConfig()
     customGlyph = "#003258",
     useCustomBack = false,
     customBack = "#003258",
+    tileColor = "theme",
+    tileStyle = "tonal",
+    logoSource = "score",
+    useTileTone = false,
+    tileTone = 30,
     tilesFile = "",
 
     -- Advanced
@@ -204,6 +212,19 @@ function M.sanitizeConfig(raw)
     cfg.useCustomBack = raw.useCustomBack
   end
   cfg.customBack = M.normalizeHex(raw.customBack, cfg.customBack)
+  if inList(M.TILE_COLORS, raw.tileColor) then
+    cfg.tileColor = raw.tileColor
+  end
+  if inList(M.TILE_STYLES, raw.tileStyle) then
+    cfg.tileStyle = raw.tileStyle
+  end
+  if inList(M.LOGO_SOURCES, raw.logoSource) then
+    cfg.logoSource = raw.logoSource
+  end
+  if type(raw.useTileTone) == "boolean" then
+    cfg.useTileTone = raw.useTileTone
+  end
+  cfg.tileTone = M.clampInt(raw.tileTone, 0, 100, cfg.tileTone)
   if type(raw.tilesFile) == "string" then
     cfg.tilesFile = M.trim(raw.tilesFile)
   end
@@ -372,8 +393,34 @@ function M.paletteSignature(cfg)
   }, "|")
 end
 
+function M.generatedTilesPath()
+  local dataDir = noctalia.pluginDataDir()
+  if not dataDir or dataDir == "" then
+    return nil
+  end
+  return dataDir .. "/generated-tiles.json"
+end
+
+function M.tileSeedsCachePath()
+  local dataDir = noctalia.pluginDataDir()
+  if not dataDir or dataDir == "" then
+    return nil
+  end
+  return dataDir .. "/tile-seeds.json"
+end
+
+function M.usesGeneratedTiles(cfg)
+  if M.trim(cfg.tilesFile) ~= "" then
+    return false
+  end
+  if cfg.tileColor == "theme" then
+    return false
+  end
+  return cfg.appStyle == "color" or cfg.appStyle == "tinted"
+end
+
 -- Builds the exact argv passed to dux-icons so the previewed command matches execution.
-function M.buildArgv(cfg, targetOutDir)
+function M.buildArgv(cfg, targetOutDir, resolvedTilesPath)
   local outDir = targetOutDir or M.resolveOutDir(cfg)
   local colors = M.resolveColors(cfg)
   local argv = {
@@ -442,6 +489,15 @@ function M.buildArgv(cfg, targetOutDir)
   if tilesFile ~= "" then
     table.insert(argv, "--tiles")
     table.insert(argv, noctalia.expandPath(tilesFile))
+  elseif resolvedTilesPath and resolvedTilesPath ~= "" then
+    table.insert(argv, "--tiles")
+    table.insert(argv, resolvedTilesPath)
+  elseif M.usesGeneratedTiles(cfg) then
+    local genPath = M.generatedTilesPath()
+    if genPath then
+      table.insert(argv, "--tiles")
+      table.insert(argv, genPath)
+    end
   end
 
   return argv
@@ -524,93 +580,138 @@ function M.runBuild(cfg, onDone)
   local stamp = tostring(noctalia.nowMs())
   local stageDir = parent .. "/.dux-icons-stage-" .. stamp
   local backupDir = parent .. "/.dux-icons-old-" .. stamp
-  local stageArgv = M.buildArgv(cfg, stageDir)
 
-  noctalia.runAsync(stageArgv, function(buildResult)
-    if not buildResult then
-      cleanupDir(stageDir)
-      finish(false, "failed to launch dux-icons", stamp)
-      return
-    end
-    if buildResult.timedOut then
-      cleanupDir(stageDir)
-      finish(false, "dux-icons timed out after 60s", stamp)
-      return
-    end
-    if buildResult.exitCode ~= 0 then
-      cleanupDir(stageDir)
-      local msg = firstNonEmptyLine(buildResult.stderr)
-      if msg == "" then
-        msg = firstNonEmptyLine(buildResult.stdout)
+  local function runDuxIcons(resolvedTilesPath)
+    local stageArgv = M.buildArgv(cfg, stageDir, resolvedTilesPath)
+
+    noctalia.runAsync(stageArgv, function(buildResult)
+      if not buildResult then
+        cleanupDir(stageDir)
+        finish(false, "failed to launch dux-icons", stamp)
+        return
       end
-      if msg == "" then
-        msg = "dux-icons exited with code " .. tostring(buildResult.exitCode)
+      if buildResult.timedOut then
+        cleanupDir(stageDir)
+        finish(false, "dux-icons timed out after 60s", stamp)
+        return
       end
-      finish(false, msg, stamp)
-      return
-    end
-
-    local function swapIntoPlace()
-      local hadExisting = noctalia.fileExists(outDir)
-
-      local function moveStageToOut()
-        noctalia.runAsync({ "mv", "-T", "--", stageDir, outDir }, function(mvRes)
-          if not mvRes or mvRes.exitCode ~= 0 then
-            if hadExisting and noctalia.fileExists(backupDir) then
-              noctalia.runAsync({ "mv", "-T", "--", backupDir, outDir }, nil, 15000)
-            end
-            cleanupDir(stageDir)
-            local errText = mvRes and firstNonEmptyLine(mvRes.stderr) or "failed to move staged theme"
-            finish(false, errText, stamp)
-            return
-          end
-          if hadExisting then
-            cleanupDir(backupDir)
-          end
-          finish(true, nil, stamp)
-        end, 15000)
-      end
-
-      if hadExisting then
-        noctalia.runAsync({ "mv", "-T", "--", outDir, backupDir }, function(bakRes)
-          if not bakRes or bakRes.exitCode ~= 0 then
-            cleanupDir(stageDir)
-            local errText = bakRes and firstNonEmptyLine(bakRes.stderr) or "failed to rotate previous theme"
-            finish(false, errText, stamp)
-            return
-          end
-          moveStageToOut()
-        end, 15000)
-      else
-        moveStageToOut()
-      end
-    end
-
-    -- Rename scalable/apps to a fresh directory and point index.theme at it so
-    -- Noctalia's dock drops cached icon surfaces on reload.
-    local appsPath = stageDir .. "/scalable/apps"
-    local rotatedName = "apps-" .. stamp
-    local rotatedPath = stageDir .. "/scalable/" .. rotatedName
-    if noctalia.fileExists(appsPath) then
-      noctalia.runAsync({ "mv", "-T", "--", appsPath, rotatedPath }, function(rotRes)
-        if not rotRes or rotRes.exitCode ~= 0 then
-          swapIntoPlace()
-          return
+      if buildResult.exitCode ~= 0 then
+        cleanupDir(stageDir)
+        local msg = firstNonEmptyLine(buildResult.stderr)
+        if msg == "" then
+          msg = firstNonEmptyLine(buildResult.stdout)
         end
-        noctalia.runAsync({ "ln", "-s", "--", rotatedName, appsPath }, function()
-          local indexPath = stageDir .. "/index.theme"
-          local indexText = noctalia.readFile(indexPath)
-          if indexText and indexText ~= "" then
-            local updated = string.gsub(indexText, "scalable/apps", "scalable/" .. rotatedName)
-            noctalia.writeFile(indexPath, updated)
+        if msg == "" then
+          msg = "dux-icons exited with code " .. tostring(buildResult.exitCode)
+        end
+        finish(false, msg, stamp)
+        return
+      end
+
+      local function swapIntoPlace()
+        local hadExisting = noctalia.fileExists(outDir)
+
+        local function moveStageToOut()
+          noctalia.runAsync({ "mv", "-T", "--", stageDir, outDir }, function(mvRes)
+            if not mvRes or mvRes.exitCode ~= 0 then
+              if hadExisting and noctalia.fileExists(backupDir) then
+                noctalia.runAsync({ "mv", "-T", "--", backupDir, outDir }, nil, 15000)
+              end
+              cleanupDir(stageDir)
+              local errText = mvRes and firstNonEmptyLine(mvRes.stderr) or "failed to move staged theme"
+              finish(false, errText, stamp)
+              return
+            end
+            if hadExisting then
+              cleanupDir(backupDir)
+            end
+            finish(true, nil, stamp)
+          end, 15000)
+        end
+
+        if hadExisting then
+          noctalia.runAsync({ "mv", "-T", "--", outDir, backupDir }, function(bakRes)
+            if not bakRes or bakRes.exitCode ~= 0 then
+              cleanupDir(stageDir)
+              local errText = bakRes and firstNonEmptyLine(bakRes.stderr) or "failed to rotate previous theme"
+              finish(false, errText, stamp)
+              return
+            end
+            moveStageToOut()
+          end, 15000)
+        else
+          moveStageToOut()
+        end
+      end
+
+      -- Rename scalable/apps to a fresh directory and point index.theme at it so
+      -- Noctalia's dock drops cached icon surfaces on reload.
+      local appsPath = stageDir .. "/scalable/apps"
+      local rotatedName = "apps-" .. stamp
+      local rotatedPath = stageDir .. "/scalable/" .. rotatedName
+      if noctalia.fileExists(appsPath) then
+        noctalia.runAsync({ "mv", "-T", "--", appsPath, rotatedPath }, function(rotRes)
+          if not rotRes or rotRes.exitCode ~= 0 then
+            swapIntoPlace()
+            return
           end
-          swapIntoPlace()
+          noctalia.runAsync({ "ln", "-s", "--", rotatedName, appsPath }, function()
+            local indexPath = stageDir .. "/index.theme"
+            local indexText = noctalia.readFile(indexPath)
+            if indexText and indexText ~= "" then
+              local updated = string.gsub(indexText, "scalable/apps", "scalable/" .. rotatedName)
+              noctalia.writeFile(indexPath, updated)
+            end
+            swapIntoPlace()
+          end, 10000)
         end, 10000)
-      end, 10000)
-    else
-      swapIntoPlace()
+      else
+        swapIntoPlace()
+      end
+    end, M.BUILD_TIMEOUT_MS)
+  end
+
+  if M.usesGeneratedTiles(cfg) then
+    if not noctalia.commandExists("python3") then
+      finish(false, "python3 is required for Edge Match / App Tonal / Ring modes", stamp)
+      return
     end
-  end, M.BUILD_TIMEOUT_MS)
+    local pDir = noctalia.pluginDir()
+    local genPath = M.generatedTilesPath()
+    local cachePath = M.tileSeedsCachePath()
+    if not pDir or not genPath or not cachePath then
+      finish(false, "plugin directory or data directory unavailable", stamp)
+      return
+    end
+    local helperArgv = {
+      "python3", "-B", pDir .. "/bin/tiles.py",
+      "--out", genPath,
+      "--cache", cachePath,
+      "--primary", colors.tile,
+      "--mode", colors.isDark and "dark" or "light",
+      "--tile-color", cfg.tileColor,
+      "--tile-style", cfg.tileStyle,
+      "--color-source", cfg.logoSource,
+      "--tile-tone", cfg.useTileTone and tostring(M.clampInt(cfg.tileTone, 0, 100, 30)) or "-1",
+      "--app-style", cfg.appStyle,
+      "--shape", cfg.shape,
+      "--min-raster", tostring(M.clampInt(cfg.minRaster, 0, 512, 0)),
+      "--inherits", M.trim(cfg.inherits),
+    }
+    noctalia.runAsync(helperArgv, function(tileRes)
+      if not tileRes or tileRes.timedOut or tileRes.exitCode ~= 0 then
+        local msg = tileRes and firstNonEmptyLine(tileRes.stderr) or "tile color analysis failed"
+        if msg == "" then
+          msg = "bin/tiles.py exited with code " .. tostring(tileRes and tileRes.exitCode or -1)
+        end
+        finish(false, msg, stamp)
+        return
+      end
+      runDuxIcons(genPath)
+    end, M.BUILD_TIMEOUT_MS)
+  else
+    runDuxIcons(nil)
+  end
 end
 
 local function gtkIniPaths()
