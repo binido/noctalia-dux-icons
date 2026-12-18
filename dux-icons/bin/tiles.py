@@ -26,7 +26,7 @@ try:
 except ImportError:
     Image = None  # type: ignore[assignment]
 
-CACHE_VERSION = 1
+CACHE_VERSION = 4
 SAMPLE_DIM = 96
 SPREAD_BUCKETS = 9
 ALPHA_OPAQUE = 250
@@ -248,6 +248,109 @@ def rasterize_icon(path: str, rsvg_bin: str | None, tmp_dir: str) -> Any:
     return None
 
 
+def solve_3x3(mat: list[list[float]], rhs: list[float]) -> tuple[float, float, float] | None:
+    # Gaussian elimination with partial pivoting for 3x3 normal equations.
+    a = [row[:] + [rhs[i]] for i, row in enumerate(mat)]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(a[r][col]))
+        if abs(a[pivot][col]) < 1e-9:
+            return None
+        a[col], a[pivot] = a[pivot], a[col]
+        div = a[col][col]
+        for j in range(col, 4):
+            a[col][j] /= div
+        for r in range(3):
+            if r != col:
+                factor = a[r][col]
+                for j in range(col, 4):
+                    a[r][j] -= factor * a[col][j]
+    return (a[0][3], a[1][3], a[2][3])
+
+
+def fit_color_plane(samples: list[tuple[float, float, int, int, int]]) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] | None:
+    if len(samples) < 6:
+        return None
+    n = float(len(samples))
+    sx = sum(p[0] for p in samples)
+    sy = sum(p[1] for p in samples)
+    sxx = sum(p[0] * p[0] for p in samples)
+    sxy = sum(p[0] * p[1] for p in samples)
+    syy = sum(p[1] * p[1] for p in samples)
+    # Tiny ridge regularization keeps degenerate/collinear bands well-conditioned.
+    mat = [
+        [n + 1e-4, sx, sy],
+        [sx, sxx + 1e-3, sxy],
+        [sy, sxy, syy + 1e-3],
+    ]
+    planes = []
+    for ch in (2, 3, 4):
+        rhs = [
+            sum(p[ch] for p in samples),
+            sum(p[0] * p[ch] for p in samples),
+            sum(p[1] * p[ch] for p in samples),
+        ]
+        sol = solve_3x3(mat, rhs)
+        if sol is None:
+            return None
+        planes.append(sol)
+    return (planes[0], planes[1], planes[2])
+
+
+def plane_inliers(
+    samples: list[tuple[float, float, int, int, int]],
+    planes: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+    max_dist: float,
+) -> list[tuple[float, float, int, int, int]]:
+    pr, pg, pb = planes
+    out = []
+    limit_sq = max_dist * max_dist
+    for p in samples:
+        x, y, r, g, b = p
+        er = r - (pr[0] + pr[1] * x + pr[2] * y)
+        eg = g - (pg[0] + pg[1] * x + pg[2] * y)
+        eb = b - (pb[0] + pb[1] * x + pb[2] * y)
+        if er * er + eg * eg + eb * eb <= limit_sq:
+            out.append(p)
+    return out
+
+
+def detect_rim_plate(rim_samples: list[tuple[float, float, int, int, int]]) -> str:
+    if len(rim_samples) < 20:
+        return ""
+    # Seed iterative linear-plane fits from the 3 largest coarse color buckets on the rim.
+    bins: dict[tuple[int, int, int], list[tuple[float, float, int, int, int]]] = {}
+    for s in rim_samples:
+        key = (s[2] >> 4, s[3] >> 4, s[4] >> 4)
+        bins.setdefault(key, []).append(s)
+    seeds = sorted(bins.values(), key=len, reverse=True)[:3]
+
+    best_inliers: list[tuple[float, float, int, int, int]] = []
+    for bucket in seeds:
+        avg_r = sum(p[2] for p in bucket) / len(bucket)
+        avg_g = sum(p[3] for p in bucket) / len(bucket)
+        avg_b = sum(p[4] for p in bucket) / len(bucket)
+        planes = ((avg_r, 0.0, 0.0), (avg_g, 0.0, 0.0), (avg_b, 0.0, 0.0))
+        members = plane_inliers(rim_samples, planes, 50.0)
+        for _ in range(4):
+            fitted = fit_color_plane(members)
+            if fitted is None:
+                break
+            next_members = plane_inliers(rim_samples, fitted, 42.0)
+            if len(next_members) == len(members):
+                break
+            members = next_members
+        if len(members) > len(best_inliers):
+            best_inliers = members
+
+    if len(best_inliers) / float(len(rim_samples)) < 0.62:
+        return ""
+
+    # Pick the median-luminance rim pixel so gradients resolve to their natural midpoint.
+    best_inliers.sort(key=lambda p: relative_luminance((p[2], p[3], p[4])))
+    mid = best_inliers[len(best_inliers) // 2]
+    return to_hex((mid[2], mid[3], mid[4]))
+
+
 def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
     w, h = img.size
     if w < 4 or h < 4:
@@ -255,13 +358,13 @@ def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
 
     pixels = list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
 
-    # 1. Measure opaque bounds, reach and angular spread.
+    # 1. Measure opaque silhouette bounds (ALPHA_OPAQUE ignores translucent drop shadows).
     min_x, min_y, max_x, max_y = w, h, -1, -1
     opaque_count = 0
     for y in range(h):
         row_off = y * w
         for x in range(w):
-            if pixels[row_off + x][3] >= ALPHA_SHAPE:
+            if pixels[row_off + x][3] >= ALPHA_OPAQUE:
                 opaque_count += 1
                 if x < min_x:
                     min_x = x
@@ -271,6 +374,26 @@ def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
                     max_x = x
                 if y > max_y:
                     max_y = y
+
+    # Fall back to ALPHA_SHAPE for icons with thin/antialiased strokes and no fully opaque body.
+    alpha_thresh = ALPHA_OPAQUE
+    if max_x < min_x or opaque_count < 16:
+        alpha_thresh = ALPHA_SHAPE
+        min_x, min_y, max_x, max_y = w, h, -1, -1
+        opaque_count = 0
+        for y in range(h):
+            row_off = y * w
+            for x in range(w):
+                if pixels[row_off + x][3] >= ALPHA_SHAPE:
+                    opaque_count += 1
+                    if x < min_x:
+                        min_x = x
+                    if y < min_y:
+                        min_y = y
+                    if x > max_x:
+                        max_x = x
+                    if y > max_y:
+                        max_y = y
 
     if max_x < min_x or opaque_count < 16:
         return {"seed": "", "plate": "", "reach": 0.0, "spread": []}
@@ -285,7 +408,7 @@ def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
         row_off = y * w
         dy = abs(y - cy)
         for x in range(min_x, max_x + 1):
-            if pixels[row_off + x][3] >= ALPHA_SHAPE:
+            if pixels[row_off + x][3] >= alpha_thresh:
                 dx = abs(x - cx)
                 dist = math.hypot(dx, dy) / half
                 if dist > reach:
@@ -298,14 +421,36 @@ def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
                     if dist > spread[bucket]:
                         spread[bucket] = dist
 
-    # 2. Detect backing plate from the outer perimeter band of the opaque silhouette.
+    # 2. Measure outer-band fill (square or circle) so logos with transparent interior cutouts still qualify.
     bw = max_x - min_x + 1
     bh = max_y - min_y + 1
     aspect = min(bw, bh) / max(bw, bh)
-    fill_cover = opaque_count / float(bw * bh)
+    bcx = (min_x + max_x) * 0.5
+    bcy = (min_y + max_y) * 0.5
+    rx = max(1.0, (bw - 1) * 0.5)
+    ry = max(1.0, (bh - 1) * 0.5)
+    sq_tot = sq_op = rd_tot = rd_op = 0
+    for y in range(min_y, max_y + 1):
+        row_off = y * w
+        ey = abs(y - bcy) / ry
+        for x in range(min_x, max_x + 1):
+            ex = abs(x - bcx) / rx
+            op = 1 if pixels[row_off + x][3] >= ALPHA_OPAQUE else 0
+            outer_sq = max(ex, ey)
+            if 0.84 <= outer_sq <= 1.0:
+                sq_tot += 1
+                sq_op += op
+            outer_rd = math.hypot(ex, ey)
+            if 0.80 <= outer_rd <= 1.0:
+                rd_tot += 1
+                rd_op += op
+    band_fill = max(
+        (sq_op / float(sq_tot)) if sq_tot else 0.0,
+        (rd_op / float(rd_tot)) if rd_tot else 0.0,
+    )
 
-    rim_colors: list[tuple[int, int, int]] = []
-    # Collect pixels just inside the opaque boundary (2px inset avoids antialias fringe).
+    rim_samples: list[tuple[float, float, int, int, int]] = []
+    # Sample slightly inside the opaque boundary to skip antialias fringes and outer drop shadows.
     for y in range(min_y, max_y + 1):
         row_off = y * w
         first_x = -1
@@ -317,40 +462,22 @@ def analyze_image(img: Any, color_source: str) -> dict[str, Any]:
                 last_x = x
         if first_x < 0:
             continue
-        if y <= min_y + 3 or y >= max_y - 3:
-            for x in range(first_x + 1, last_x):
+        ny = (y - cy) / half
+        if y <= min_y + 4 or y >= max_y - 4:
+            for x in range(first_x + 2, last_x - 1):
                 r, g, b, a = pixels[row_off + x]
                 if a >= ALPHA_OPAQUE:
-                    rim_colors.append((r, g, b))
+                    rim_samples.append(((x - cx) / half, ny, r, g, b))
         else:
-            for probe_x in (first_x + 1, first_x + 2, last_x - 1, last_x - 2):
+            for probe_x in (first_x + 2, first_x + 3, last_x - 2, last_x - 3):
                 if first_x <= probe_x <= last_x:
                     r, g, b, a = pixels[row_off + probe_x]
                     if a >= ALPHA_OPAQUE:
-                        rim_colors.append((r, g, b))
+                        rim_samples.append(((probe_x - cx) / half, ny, r, g, b))
 
     plate_hex = ""
-    if aspect >= 0.80 and fill_cover >= 0.68 and len(rim_colors) >= 20:
-        # Quantize rim colors into coarse bins to find the dominant border color.
-        bins: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
-        for rgb in rim_colors:
-            key = (rgb[0] >> 4, rgb[1] >> 4, rgb[2] >> 4)
-            bins.setdefault(key, []).append(rgb)
-        best_bin = max(bins.values(), key=len)
-        avg = (
-            int(round(sum(c[0] for c in best_bin) / len(best_bin))),
-            int(round(sum(c[1] for c in best_bin) / len(best_bin))),
-            int(round(sum(c[2] for c in best_bin) / len(best_bin))),
-        )
-        # Count all rim samples within a tight perceptual distance of the dominant border color.
-        near = [c for c in rim_colors if color_distance(c, avg) <= 36.0]
-        if len(near) / float(len(rim_colors)) >= 0.65:
-            plate_rgb = (
-                int(round(sum(c[0] for c in near) / len(near))),
-                int(round(sum(c[1] for c in near) / len(near))),
-                int(round(sum(c[2] for c in near) / len(near))),
-            )
-            plate_hex = to_hex(plate_rgb)
+    if aspect >= 0.80 and band_fill >= 0.65:
+        plate_hex = detect_rim_plate(rim_samples)
 
     # 3. Quantize opaque interior pixels to pick a seed color (score vs common).
     color_bins: dict[tuple[int, int, int], list[int]] = {}
@@ -449,8 +576,11 @@ def compute_app_tile(
                 entry["reach"] = round(reach_val, 3)
             return entry
         if seed_hex:
+            # Cap saturation by actual RGB chroma so dark muted colors never explode into neon when lightened.
+            rgb_chroma = (max(seed_rgb) - min(seed_rgb)) / 255.0
+            eff_sat = min(seed_s, max(0.20, rgb_chroma * 1.35))
             guarded = guard_either(seed_tone, seed_tone, dark)
-            tile_rgb = rgb_at_tone(seed_h, seed_s, guarded)
+            tile_rgb = rgb_at_tone(seed_h, eff_sat, guarded)
             return tile_entry_from_rgb(tile_rgb)
 
     # App Tonal (and fallback): harmonized toward theme primary hue.
